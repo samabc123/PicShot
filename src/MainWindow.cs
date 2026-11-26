@@ -46,8 +46,9 @@ namespace FrameDock
         bool expanded;
         bool retracting;
         System.Drawing.Point retractStartCursor;
-        bool retractingFromPhotoMenu;
+        bool retractingAfterOutsideClick;
         bool waitForTopExit;
+        IDisposable archiveClickObserver;
         bool updateCheckBusy;
         bool updateFeedbackRequested;
         bool shuttingDown;
@@ -113,6 +114,7 @@ namespace FrameDock
             overlay.ExitRequested = delegate { AppDiagnostics.Log("exit-request; source=menu"); Close(); };
             archive = new ArchiveWindow(Copy, ToggleRopePin, ResetPlacement, Open, Locate, Save, Delete, CreateDataObject);
             archive.MenuDismissed = OnContextMenuDismissed;
+            archive.IsVisibleChanged += OnArchiveVisibilityChanged;
             archive.AttachLibrary(library);
             overlay.Show();
             library.Changed += RefreshCards;
@@ -312,6 +314,31 @@ namespace FrameDock
                 archive.Show();
                 archive.Activate();
             }
+        }
+
+        void OnArchiveVisibilityChanged(object sender, DependencyPropertyChangedEventArgs args)
+        {
+            if (!archive.IsVisible)
+            {
+                if (archiveClickObserver != null) archiveClickObserver.Dispose();
+                archiveClickObserver = null;
+                return;
+            }
+            archiveClickObserver = WindowsNative.ObserveOutsideMouseDown(OnArchiveOutsideMouseDown);
+            if (archiveClickObserver == null) AppDiagnostics.Log("archive-outside-click-observer-unavailable");
+        }
+
+        void OnArchiveOutsideMouseDown(System.Drawing.Point point)
+        {
+            if (shuttingDown || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished) return;
+            var observer = archiveClickObserver;
+            // Return to Windows to deliver the original click before changing our windows.
+            Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(delegate
+            {
+                if (shuttingDown || observer != archiveClickObserver || !archive.IsVisible ||
+                    archive.IsModalInteractionActive) return;
+                RetractAfterOutsideClick(point);
+            }));
         }
 
         async void CheckForUpdates(bool manual)
@@ -801,7 +828,7 @@ namespace FrameDock
 
         void ExpandOnHover(System.Drawing.Point cursor)
         {
-            if (retractingFromPhotoMenu || waitForTopExit) return;
+            if (retractingAfterOutsideClick || waitForTopExit) return;
             // Retracting artwork passing under a stationary cursor is not pointer re-entry.
             if (retracting && (cursor == retractStartCursor ||
                 (!IsCursorAtTop(cursor) && !overlay.IsExpandedHoverPoint(cursor)))) return;
@@ -814,7 +841,7 @@ namespace FrameDock
             if (retracting)
             {
                 retracting = false;
-                retractingFromPhotoMenu = false;
+                retractingAfterOutsideClick = false;
                 overlay.CancelRetract();
                 return;
             }
@@ -846,14 +873,18 @@ namespace FrameDock
                 if (shuttingDown || captureBusy || dragging || !expanded || retracting ||
                     archive.IsInteractionActive || overlay.IsMenuOpen) return;
                 if (photoOutsideClick)
-                {
-                    // A deliberate dismissal wins over hover until the rope has retracted.
-                    retractingFromPhotoMenu = true;
-                    waitForTopExit = IsCursorAtTop(Forms.Cursor.Position);
-                }
-                else if (IsCursorInShelf()) return;
-                Collapse();
+                    RetractAfterOutsideClick(Forms.Cursor.Position);
+                else if (!IsCursorInShelf())
+                    Collapse();
             }));
+        }
+
+        void RetractAfterOutsideClick(System.Drawing.Point point)
+        {
+            // A deliberate dismissal wins over hover until the rope has retracted.
+            retractingAfterOutsideClick = true;
+            waitForTopExit = IsCursorAtTop(point);
+            Collapse();
         }
 
         bool IsCursorInShelf()
@@ -913,7 +944,7 @@ namespace FrameDock
         {
             archive.Hide();
             retracting = false;
-            retractingFromPhotoMenu = false;
+            retractingAfterOutsideClick = false;
             expanded = false;
             Height = CollapsedHeight;
             surface.Height = CollapsedHeight;

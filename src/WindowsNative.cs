@@ -29,9 +29,84 @@ namespace FrameDock
         [DllImport("gdi32.dll")]
         static extern int CombineRgn(IntPtr destination, IntPtr source1, IntPtr source2, int mode);
 
+        delegate IntPtr MouseHook(int code, IntPtr message, IntPtr data);
+
+        [DllImport("user32.dll")]
+        static extern IntPtr SetWindowsHookEx(int id, MouseHook callback, IntPtr module, uint threadId);
+
+        [DllImport("user32.dll")]
+        static extern bool UnhookWindowsHookEx(IntPtr hook);
+
+        [DllImport("user32.dll")]
+        static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr message, IntPtr data);
+
+        [DllImport("user32.dll")]
+        static extern IntPtr WindowFromPoint(System.Drawing.Point point);
+
+        [DllImport("user32.dll")]
+        static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        static extern IntPtr GetModuleHandle(string name);
+
+        [DllImport("kernel32.dll")]
+        static extern uint GetCurrentProcessId();
+
         const int RgnOr = 2;
 
         public static uint ClipboardSequence { get { return GetClipboardSequenceNumber(); } }
+
+        public static IDisposable ObserveOutsideMouseDown(Action<System.Drawing.Point> outsideMouseDown)
+        {
+            var observer = new OutsideMouseObserver(outsideMouseDown);
+            return observer.Handle != IntPtr.Zero ? observer : null;
+        }
+
+        sealed class OutsideMouseObserver : IDisposable
+        {
+            const int WhMouseLl = 14;
+            const int WmLeftButtonDown = 0x0201;
+            const int WmRightButtonDown = 0x0204;
+            const int WmMiddleButtonDown = 0x0207;
+            const int WmXButtonDown = 0x020B;
+
+            readonly uint processId = GetCurrentProcessId();
+            readonly MouseHook hook;
+            readonly Action<System.Drawing.Point> outsideMouseDown;
+            public IntPtr Handle { get; private set; }
+
+            public OutsideMouseObserver(Action<System.Drawing.Point> outsideMouseDown)
+            {
+                this.outsideMouseDown = outsideMouseDown;
+                hook = OnMouse;
+                Handle = SetWindowsHookEx(WhMouseLl, hook, GetModuleHandle(null), 0);
+            }
+
+            IntPtr OnMouse(int code, IntPtr message, IntPtr data)
+            {
+                if (code == 0)
+                {
+                    int type = message.ToInt32();
+                    if (type == WmLeftButtonDown || type == WmRightButtonDown ||
+                        type == WmMiddleButtonDown || type == WmXButtonDown)
+                    {
+                        // MSLLHOOKSTRUCT starts with the mouse position in screen pixels.
+                        var point = new System.Drawing.Point(Marshal.ReadInt32(data), Marshal.ReadInt32(data, 4));
+                        uint targetProcess;
+                        GetWindowThreadProcessId(WindowFromPoint(point), out targetProcess);
+                        if (targetProcess != processId) outsideMouseDown(point);
+                    }
+                }
+                return CallNextHookEx(IntPtr.Zero, code, message, data);
+            }
+
+            public void Dispose()
+            {
+                if (Handle == IntPtr.Zero) return;
+                UnhookWindowsHookEx(Handle);
+                Handle = IntPtr.Zero;
+            }
+        }
 
         public static BitmapSource Capture(Rectangle bounds)
         {

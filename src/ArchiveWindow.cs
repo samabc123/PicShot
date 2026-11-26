@@ -59,9 +59,10 @@ namespace FrameDock
 
         public Action MenuDismissed;
         public bool IsContextMenuOpen { get; private set; }
+        public bool IsModalInteractionActive { get { return interactionDepth > 0; } }
         public bool IsInteractionActive
         {
-            get { return interactionDepth > 0 || nameEditor.Children.Count > 0 || IsContextMenuOpen; }
+            get { return IsModalInteractionActive || nameEditor.Children.Count > 0 || IsContextMenuOpen; }
         }
         public bool IsOpeningTransitionActive
         {
