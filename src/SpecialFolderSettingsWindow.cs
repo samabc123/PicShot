@@ -29,6 +29,7 @@ namespace FrameDock
         public string QqFolder { get { return qq.Folder; } }
         public bool QqPathDecided { get { return qq.Decided; } }
         public bool QqChanged { get { return qq.Changed; } }
+        public bool IsFolderPickerOpen { get; private set; }
 
         public SpecialFolderSettingsWindow(
             bool initial,
@@ -202,7 +203,11 @@ namespace FrameDock
                 SelectedPath = Directory.Exists(row.Folder) ? row.Folder : null
             })
             {
-                if (picker.ShowDialog() != Forms.DialogResult.OK) return;
+                IsFolderPickerOpen = true;
+                Forms.DialogResult result;
+                try { result = picker.ShowDialog(); }
+                finally { IsFolderPickerOpen = false; }
+                if (result != Forms.DialogResult.OK) return;
                 row.Folder = picker.SelectedPath;
                 row.Decided = true;
                 row.Changed = true;

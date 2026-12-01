@@ -58,6 +58,7 @@ namespace FrameDock
         uint clipboardSequence;
         bool clipboardBusy;
         bool specialFolderPromptShown;
+        bool manualSettingsOpen;
         bool captureBusy;
         bool capacityWarningShown;
         bool updateExitApproved;
@@ -882,8 +883,8 @@ namespace FrameDock
         void RetractAfterOutsideClick(System.Drawing.Point point)
         {
             // A deliberate dismissal wins over hover until the rope has retracted.
-            retractingAfterOutsideClick = true;
             waitForTopExit = IsCursorAtTop(point);
+            if (expanded) retractingAfterOutsideClick = true;
             Collapse();
         }
 
@@ -894,7 +895,7 @@ namespace FrameDock
 
         bool IsCursorInShelf(System.Drawing.Point cursor)
         {
-            if (overlay.IsMenuOpen || overlay.IsPointerPressed) return true;
+            if (manualSettingsOpen || overlay.IsMenuOpen || overlay.IsPointerPressed) return true;
             if (archive.IsVisible)
             {
                 if (archive.IsInteractionActive || archive.IsOpeningTransitionActive ||
@@ -1114,6 +1115,7 @@ namespace FrameDock
 
         void ShowSpecialFolderSettings(bool initial)
         {
+            if (manualSettingsOpen || shuttingDown) return;
             var settings = new SpecialFolderSettingsWindow(
                 initial,
                 store.State.WeChatFolder,
@@ -1123,7 +1125,36 @@ namespace FrameDock
             {
                 Owner = this
             };
-            settings.ShowDialog();
+            bool dismissedOutside = false;
+            IDisposable outsideObserver = null;
+            if (!initial)
+            {
+                manualSettingsOpen = true;
+                collapseTimer.Stop();
+                settings.SourceInitialized += delegate
+                {
+                    var handle = new WindowInteropHelper(settings).Handle;
+                    outsideObserver = WindowsNative.ObserveOutsideMouseDown(point =>
+                    {
+                        if (shuttingDown || settings.IsFolderPickerOpen) return;
+                        Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(delegate
+                        {
+                            if (shuttingDown || !settings.IsVisible || settings.IsFolderPickerOpen) return;
+                            dismissedOutside = true;
+                            settings.Close();
+                            RetractAfterOutsideClick(point);
+                        }));
+                    }, handle);
+                    if (outsideObserver == null) AppDiagnostics.Log("settings-outside-click-observer-unavailable");
+                };
+            }
+            try { settings.ShowDialog(); }
+            finally
+            {
+                if (outsideObserver != null) outsideObserver.Dispose();
+                manualSettingsOpen = false;
+            }
+            if (dismissedOutside || shuttingDown) return;
             if (settings.WeChatChanged)
                 ApplySpecialFolder(
                     settings.WeChatFolder,

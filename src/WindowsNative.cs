@@ -46,6 +46,9 @@ namespace FrameDock
         [DllImport("user32.dll")]
         static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
 
+        [DllImport("user32.dll")]
+        static extern bool IsChild(IntPtr parent, IntPtr child);
+
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
         static extern IntPtr GetModuleHandle(string name);
 
@@ -56,9 +59,10 @@ namespace FrameDock
 
         public static uint ClipboardSequence { get { return GetClipboardSequenceNumber(); } }
 
-        public static IDisposable ObserveOutsideMouseDown(Action<System.Drawing.Point> outsideMouseDown)
+        public static IDisposable ObserveOutsideMouseDown(Action<System.Drawing.Point> outsideMouseDown,
+            IntPtr insideWindow = default(IntPtr))
         {
-            var observer = new OutsideMouseObserver(outsideMouseDown);
+            var observer = new OutsideMouseObserver(outsideMouseDown, insideWindow);
             return observer.Handle != IntPtr.Zero ? observer : null;
         }
 
@@ -71,13 +75,15 @@ namespace FrameDock
             const int WmXButtonDown = 0x020B;
 
             readonly uint processId = GetCurrentProcessId();
+            readonly IntPtr insideWindow;
             readonly MouseHook hook;
             readonly Action<System.Drawing.Point> outsideMouseDown;
             public IntPtr Handle { get; private set; }
 
-            public OutsideMouseObserver(Action<System.Drawing.Point> outsideMouseDown)
+            public OutsideMouseObserver(Action<System.Drawing.Point> outsideMouseDown, IntPtr insideWindow)
             {
                 this.outsideMouseDown = outsideMouseDown;
+                this.insideWindow = insideWindow;
                 hook = OnMouse;
                 Handle = SetWindowsHookEx(WhMouseLl, hook, GetModuleHandle(null), 0);
             }
@@ -92,12 +98,19 @@ namespace FrameDock
                     {
                         // MSLLHOOKSTRUCT starts with the mouse position in screen pixels.
                         var point = new System.Drawing.Point(Marshal.ReadInt32(data), Marshal.ReadInt32(data, 4));
-                        uint targetProcess;
-                        GetWindowThreadProcessId(WindowFromPoint(point), out targetProcess);
-                        if (targetProcess != processId) outsideMouseDown(point);
+                        if (!IsInside(WindowFromPoint(point))) outsideMouseDown(point);
                     }
                 }
                 return CallNextHookEx(IntPtr.Zero, code, message, data);
+            }
+
+            bool IsInside(IntPtr target)
+            {
+                if (insideWindow != IntPtr.Zero)
+                    return target == insideWindow || IsChild(insideWindow, target);
+                uint targetProcess;
+                GetWindowThreadProcessId(target, out targetProcess);
+                return targetProcess == processId;
             }
 
             public void Dispose()
