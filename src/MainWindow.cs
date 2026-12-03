@@ -19,7 +19,7 @@ namespace FrameDock
     internal sealed class MainWindow : Window
     {
         const double CollapsedHeight = 6;
-        const double ExpandedHeight = 132;
+        const double ExpandedHeight = 180;
         readonly StateStore store;
         readonly ImageLibrary library;
         readonly ImagePlacement placement;

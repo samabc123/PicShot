@@ -18,24 +18,39 @@ namespace FrameDock
 {
     internal sealed class TransparentOverlay
     {
-        const double CardWidth = 134;
-        const double CardHeight = 96;
-        const double HangerStep = 148;
-        const double CardDrop = 9;
-        const double CardBottomPadding = 10;
-        const double RopeTop = 22;
+        const double CardWidth = 152;
+        const double CardHeight = 108;
+        const double HangerStep = 170;
+        const double CardDrop = 12;
+        const double CardBottomPadding = 14;
+        const double CardFrame = 6;
+        const double CardRadius = 10;
+        const double MaxTilt = 2.1;
+        const double RopeTop = 24;
         const double NailWidth = 48;
         const double NailRopeX = 34;
+        // The basket keeps its own lane at the right end; cards never scroll under it.
+        const double BasketWidth = 100;
+        const double BasketMargin = 22;
+        const double BasketHookLength = 16;
+        const double BasketRimY = 0.17;
+        const double BasketLane = BasketWidth + BasketMargin + 8;
+        const double CardLaneGap = 20;
         static readonly ImageSource Nail = SceneArtwork.Load("nail");
         static readonly ImageSource NailHover = SceneArtwork.Load("nail-hover");
-        static readonly SceneArtwork.Mask BasketMask = new SceneArtwork.Mask(SceneArtwork.BasketIcon);
+        // The rendered icon carries wide transparent margins; draw only the visible basket.
+        static readonly BitmapSource RopeBasket = Crop(SceneArtwork.BasketIcon, new Int32Rect(8, 74, 202, 126));
+        static readonly double BasketHeight = BasketWidth * RopeBasket.PixelHeight / RopeBasket.PixelWidth;
+        static readonly SceneArtwork.Mask BasketMask = new SceneArtwork.Mask(RopeBasket);
         static readonly Pen BasketHookHitPen = new Pen(Brushes.Black, 5);
+        static readonly Brush RopeBrush = Brush(140, 154, 168);
+        static readonly Brush AccentBrush = Brush(0, 103, 192);
         const double NaturalSag = 4.5;
         const double ItemSag = 3.0;
-        const double MaxLoadSag = 24;
-        const double RopeThickness = 3.6;
+        const double MaxLoadSag = 18;
+        const double RopeThickness = 2.6;
         const int CollapsedHeight = 6;
-        const int ExpandedHeight = 132;
+        const int ExpandedHeight = 180;
         const double RetractDurationMs = 240;
         const int ReorderHoldMs = 350;
         const double PhotoSlideTimeConstantMs = 46;
@@ -138,7 +153,7 @@ namespace FrameDock
         {
             get
             {
-                double available = Math.Max(0, width - NailWidth - 108);
+                double available = CardLaneWidth;
                 return available < CardWidth ? 0 :
                     1 + (int)Math.Floor((available - CardWidth) / HangerStep);
             }
@@ -403,7 +418,7 @@ namespace FrameDock
 
             if (NailHitRect.Contains(point) || HitsBasket(point)) return true;
             if (Math.Abs(point.Y - RopeY(point.X)) <= RopeThickness / 2 + 2) return true;
-            if (point.X < NailWidth || point.X >= width - 88) return false;
+            if (point.X < NailWidth || point.X >= CardLaneRight) return false;
 
             int index;
             bool pin;
@@ -415,15 +430,52 @@ namespace FrameDock
         {
             delete = false;
             pin = false;
-            if (point.X < NailWidth || point.X >= width - 88 ||
+            if (point.X < NailWidth || point.X >= CardLaneRight ||
                 point.Y < 0 || point.Y >= ExpandedHeight ||
                 NailHitRect.Contains(point) || BasketHitRect.Contains(point))
                 return null;
             int index;
             Rect card;
             if (!FindCard(point, out index, out card, out pin)) return null;
-            delete = new Rect(card.Right - 23, card.Top + 5, 18, 18).Contains(point);
+            delete = DeleteRect(card).Contains(CardLocal(point, items[index], index));
             return items[index];
+        }
+
+        // The delete button is only drawn on the hovered card, so it only counts there.
+        ImageRecord HitVisibleItem(Point point, out bool delete, out bool pin)
+        {
+            ImageRecord item = HitItem(point, out delete, out pin);
+            if (item != hoveredItem) delete = false;
+            return item;
+        }
+
+        static Rect DeleteRect(Rect card)
+        {
+            return new Rect(card.Right - CardFrame - 22, card.Top + CardFrame + 2, 20, 20);
+        }
+
+        static Rect PinRect(double center, double ropeY)
+        {
+            return new Rect(center - 9, ropeY - 11, 18, 30);
+        }
+
+        double TiltOf(ImageRecord item)
+        {
+            if (IsReordering && item == pressedItem) return 0;
+            // FNV-1a keeps each photo's tilt stable across runs.
+            uint hash = 2166136261;
+            foreach (char value in item.Id ?? string.Empty)
+                hash = (hash ^ value) * 16777619;
+            return ((hash & 7) - 3.5) / 3.5 * MaxTilt;
+        }
+
+        // Maps a canvas point into the untilted frame of the card that hangs at index.
+        Point CardLocal(Point point, ImageRecord item, int index)
+        {
+            double angle = TiltOf(item);
+            if (angle == 0) return point;
+            double center = CardCenter(index);
+            return new RotateTransform(-angle, center, RopeY(center)).Transform(point);
         }
 
         bool FindCard(Point point, out int index, out Rect card, out bool pin)
@@ -447,11 +499,12 @@ namespace FrameDock
             double center = CardCenter(index);
             pin = false;
             card = Rect.Empty;
-            if (Math.Abs(point.X - center) > CardWidth / 2) return false;
+            if (Math.Abs(point.X - center) > CardWidth / 2 + 6) return false;
             double ropeY = RopeY(center);
             card = CardRect(items[index], index);
-            pin = new Rect(center - 9, ropeY - 6, 18, 24).Contains(point);
-            return pin || card.Contains(point);
+            Point local = CardLocal(point, items[index], index);
+            pin = PinRect(center, ropeY).Contains(local);
+            return pin || card.Contains(local);
         }
 
         void OverlayMouseDown(object sender, MouseButtonEventArgs args)
@@ -468,7 +521,7 @@ namespace FrameDock
             ClearPress();
             bool delete;
             bool pin;
-            pressedItem = HitItem(args.GetPosition(canvas), out delete, out pin);
+            pressedItem = HitVisibleItem(args.GetPosition(canvas), out delete, out pin);
             pressedDelete = delete;
             pressedPin = pin;
             pressedDoubleClick = args.ClickCount == 2 && pressedItem != null &&
@@ -579,8 +632,8 @@ namespace FrameDock
 
         void UpdateReorderPosition(Point point)
         {
-            double minCenter = Math.Min(NailWidth + CardWidth / 2, (NailWidth + width - 88) / 2);
-            double maxCenter = Math.Max(minCenter, width - 88 - CardWidth / 2);
+            double minCenter = Math.Min(NailWidth + CardWidth / 2, (NailWidth + CardLaneRight) / 2);
+            double maxCenter = Math.Max(minCenter, CardLaneRight - CardWidth / 2);
             double center = Math.Max(minCenter, Math.Min(maxCenter, point.X - grabOffset)) + scrollPosition;
             photoCenters[reorderSource] = center;
             if (Math.Abs(center - SlotCenter(reorderTarget)) > HangerStep / 2 + SlotHysteresis)
@@ -661,7 +714,7 @@ namespace FrameDock
 
         bool IsRopeDropPoint(Point point)
         {
-            return point.X >= NailWidth && point.X < width - 88 &&
+            return point.X >= NailWidth && point.X < CardLaneRight &&
                 point.Y >= 0 && point.Y < ExpandedHeight;
         }
 
@@ -732,7 +785,7 @@ namespace FrameDock
             }
             bool delete;
             bool pin;
-            ImageRecord item = HitItem(local, out delete, out pin);
+            ImageRecord item = HitVisibleItem(local, out delete, out pin);
             if (item == null || item != downItem || delete != pressedDelete || pin != pressedPin) return;
             if (delete && DeleteRequested != null) DeleteRequested(item);
             else if (pin && PinRequested != null) PinRequested(item);
@@ -922,38 +975,37 @@ namespace FrameDock
         {
             if (!expanded) return;
 
+            // A slim cord with a faint twist reads as rope without turning into a dotted line.
             Geometry ropePath = RopePath(0);
-            var rope = new Pen(Brush(143, 157, 170), RopeThickness)
+            var rope = new Pen(RopeBrush, RopeThickness)
             {
                 StartLineCap = PenLineCap.Round,
                 EndLineCap = PenLineCap.Round
             };
+            drawing.DrawGeometry(null, new Pen(Brush(30, 41, 56, 22), RopeThickness + 1.6), RopePath(1.4));
             drawing.DrawGeometry(null, rope, ropePath);
             drawing.PushClip(ropePath.GetWidenedPathGeometry(rope));
-            var darkFiber = new Pen(Brush(72, 92, 111, 105), 0.85);
-            var lightFiber = new Pen(Brush(242, 248, 252, 175), 0.8);
-            for (double x = 2; x < width + 5; x += 7)
+            var twist = new Pen(Brush(84, 100, 116, 60), 0.6);
+            for (double x = 2; x < width + 5; x += 6)
             {
                 double y = RopeY(x);
-                drawing.DrawLine(darkFiber, new Point(x - 2.5, y - 2),
-                    new Point(x + 1.2, y + 2));
-                drawing.DrawLine(lightFiber, new Point(x + 1.2, y + 2),
-                    new Point(x + 4.9, y - 2));
+                drawing.DrawLine(twist, new Point(x - 1.6, y - 1.6), new Point(x + 1.6, y + 1.6));
             }
             drawing.Pop();
-            drawing.DrawGeometry(null, new Pen(Brush(223, 232, 238, 175), 0.65), RopePath(-0.95));
-            drawing.DrawGeometry(null, new Pen(Brush(94, 110, 124, 85), 0.45), RopePath(1.35));
+            drawing.DrawGeometry(null, new Pen(Brush(236, 241, 246, 170), 0.6), RopePath(-0.6));
             DrawNail(drawing);
-            drawing.PushTransform(new TranslateTransform(4, 39));
+            drawing.PushTransform(new TranslateTransform(4, 41));
+            drawing.PushOpacity(0.72);
             drawing.DrawDrawing(versionLabel);
             drawing.Pop();
+            drawing.Pop();
             drawing.PushClip(new RectangleGeometry(new Rect(NailWidth, 0,
-                Math.Max(0, width - NailWidth - 88), ExpandedHeight)));
+                Math.Max(0, CardLaneRight - NailWidth), ExpandedHeight)));
             int foreground = foregroundPhoto == null ? -1 : items.IndexOf(foregroundPhoto);
             for (int index = FirstVisibleIndex(); index < EndVisibleIndex(); index++)
             {
                 double center = CardCenter(index);
-                if (index != foreground && center - CardWidth / 2 < width - 88 &&
+                if (index != foreground && center - CardWidth / 2 < CardLaneRight &&
                     center + CardWidth / 2 > NailWidth)
                     DrawCard(drawing, items[index], index);
             }
@@ -994,9 +1046,36 @@ namespace FrameDock
             return label;
         }
 
+        double CardLaneRight
+        {
+            get { return width - BasketLane; }
+        }
+
+        double CardLaneWidth
+        {
+            get { return Math.Max(0, width - NailWidth - BasketLane - CardLaneGap); }
+        }
+
+        double BasketHookX
+        {
+            get { return width - BasketMargin - BasketWidth * 0.72; }
+        }
+
         Rect BasketRect
         {
-            get { return new Rect(width - 84, RopeY(width - 33) + 12, 72, 82); }
+            get
+            {
+                // An S-hook over the rope grips the back rim of the basket.
+                return new Rect(width - BasketMargin - BasketWidth,
+                    RopeY(BasketHookX) + BasketHookLength - BasketHeight * BasketRimY,
+                    BasketWidth, BasketHeight);
+            }
+        }
+
+        Rect BasketBadgeRect(Rect area, FormattedText count)
+        {
+            double badgeWidth = Math.Max(26, count.Width + 14);
+            return new Rect(area.X + (area.Width - badgeWidth) / 2, area.Bottom + 4, badgeWidth, 18);
         }
 
         Rect BasketHitRect
@@ -1004,7 +1083,8 @@ namespace FrameDock
             get
             {
                 Rect area = BasketRect;
-                return new Rect(area.X, area.Y - 20, area.Width, area.Height + 20);
+                double top = RopeY(BasketHookX) - 8;
+                return new Rect(area.X - 4, top, area.Width + 8, area.Bottom + 24 - top);
             }
         }
 
@@ -1014,14 +1094,14 @@ namespace FrameDock
             if (!BasketHitRect.Contains(point)) return false;
             var local = new Point(point.X - area.X, point.Y - area.Y);
             return BasketMask.Contains(local, area.Width, area.Height) ||
-                (archiveCount > 0 && new Rect(44, 21, 26, 16).Contains(local)) ||
+                (archiveCount > 0 && BasketBadgeRect(area, BasketCountText()).Contains(point)) ||
                 BasketHook(area).StrokeContains(BasketHookHitPen, point);
         }
 
         double MaxScrollOffset()
         {
             double span = (items.Count - 1) * HangerStep + CardWidth;
-            return Math.Max(0, span - (width - NailWidth - 108));
+            return Math.Max(0, span - CardLaneWidth);
         }
 
         double SlotCenter(int index)
@@ -1037,7 +1117,7 @@ namespace FrameDock
         double CardOrigin()
         {
             double span = (items.Count - 1) * HangerStep + CardWidth;
-            double available = Math.Max(0, width - NailWidth - 108);
+            double available = CardLaneWidth;
             return NailWidth + Math.Max(0, (available - span) / 2);
         }
 
@@ -1051,7 +1131,7 @@ namespace FrameDock
         {
             if (photoCenters != null) return items.Count;
             return Math.Min(items.Count,
-                Math.Max(0, (int)Math.Ceiling((scrollPosition + width - 88 - CardOrigin()) / HangerStep)));
+                Math.Max(0, (int)Math.Ceiling((scrollPosition + CardLaneRight - CardOrigin()) / HangerStep)));
         }
 
         void DrawNail(DrawingContext drawing)
@@ -1069,56 +1149,67 @@ namespace FrameDock
                     new Point(NailRopeX, ropeY), true, false);
             }
             tie.Freeze();
-            drawing.DrawGeometry(null, new Pen(Brush(143, 157, 170), RopeThickness)
+            drawing.DrawGeometry(null, new Pen(RopeBrush, RopeThickness)
             {
                 StartLineCap = PenLineCap.Round,
                 EndLineCap = PenLineCap.Round
             }, tie);
-            drawing.PushTransform(new TranslateTransform(0, -0.8));
-            drawing.DrawGeometry(null, new Pen(Brush(223, 232, 238, 175), 0.7), tie);
+            drawing.PushTransform(new TranslateTransform(0, -0.6));
+            drawing.DrawGeometry(null, new Pen(Brush(236, 241, 246, 170), 0.6), tie);
             drawing.Pop();
         }
 
         void DrawBasket(DrawingContext drawing)
         {
             Rect area = BasketRect;
-            drawing.DrawGeometry(null, new Pen(Brush(139, 162, 180), 1.8)
+            drawing.DrawImage(RopeBasket, area);
+            Geometry hook = BasketHook(area);
+            drawing.DrawGeometry(null, new Pen(hoveredArchive ? AccentBrush : Brush(118, 134, 152), 1.9)
             {
-                StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round
-            }, BasketHook(area));
-            if (hoveredArchive) drawing.PushOpacity(0.88);
-            drawing.DrawImage(SceneArtwork.BasketIcon, area);
-            if (hoveredArchive) drawing.Pop();
-            if (archiveCount > 0)
-            {
-                double countX = area.X + 57;
-                double countY = area.Y + 29;
-                drawing.DrawRoundedRectangle(Brush(242, 248, 252),
-                    new Pen(Brush(145, 167, 184), 0.8),
-                    new Rect(countX - 13, countY - 8, 26, 16), 4, 4);
-                var count = new FormattedText(
-                    archiveCount > 99 ? "99+" : archiveCount.ToString(),
-                    CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
-                    new Typeface(new FontFamily("Segoe UI"), FontStyles.Normal,
-                        FontWeights.SemiBold, FontStretches.Normal),
-                    10.5, Brush(63, 87, 107), 1.0);
-                drawing.DrawText(count, new Point(countX - count.Width / 2, countY - count.Height / 2));
-            }
+                StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round,
+                LineJoin = PenLineJoin.Round
+            }, hook);
+            drawing.PushTransform(new TranslateTransform(-0.5, -0.5));
+            drawing.DrawGeometry(null, new Pen(Brush(236, 241, 246, 190), 0.6), hook);
+            drawing.Pop();
+            if (archiveCount <= 0) return;
+
+            FormattedText count = BasketCountText();
+            Rect badge = BasketBadgeRect(area, count);
+            DrawSoftShadow(drawing, badge, 9, 0.6);
+            drawing.DrawRoundedRectangle(Brush(255, 255, 255, 245),
+                new Pen(hoveredArchive ? AccentBrush : Brush(214, 222, 231), 1), badge, 9, 9);
+            drawing.DrawText(count, new Point(badge.X + (badge.Width - count.Width) / 2,
+                badge.Y + (badge.Height - count.Height) / 2));
+        }
+
+        FormattedText BasketCountText()
+        {
+            return new FormattedText(
+                archiveCount > 99 ? "99+" : archiveCount.ToString(CultureInfo.CurrentCulture),
+                CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
+                new Typeface(new FontFamily("Segoe UI"), FontStyles.Normal,
+                    FontWeights.SemiBold, FontStretches.Normal),
+                11, Brush(52, 70, 90), 1.0);
         }
 
         Geometry BasketHook(Rect area)
         {
-            double clipX = area.X + 21;
-            double ropeY = RopeY(clipX);
+            double hookX = BasketHookX;
+            double ropeY = RopeY(hookX);
+            double rimY = area.Y + area.Height * BasketRimY;
             var hook = new StreamGeometry();
             using (var shape = hook.Open())
             {
-                shape.BeginFigure(new Point(clipX + 3, ropeY + 2), false, false);
-                shape.BezierTo(new Point(clipX + 5, ropeY - 7), new Point(clipX - 6, ropeY - 7),
-                    new Point(clipX - 5, ropeY + 1), true, false);
-                shape.BezierTo(new Point(clipX - 7, area.Y + 12), new Point(clipX - 9, area.Y + 21),
-                    new Point(clipX - 12, area.Y + 33), true, false);
+                // Loop over the rope, run down the shank, then curl into the rim.
+                shape.BeginFigure(new Point(hookX + 3.5, ropeY + 2.5), false, false);
+                shape.BezierTo(new Point(hookX + 4, ropeY - 5.5), new Point(hookX - 4, ropeY - 5.5),
+                    new Point(hookX - 3.5, ropeY + 1), true, true);
+                shape.LineTo(new Point(hookX - 3.5, rimY - 2), true, true);
+                shape.BezierTo(new Point(hookX - 3.5, rimY + 4.5), new Point(hookX + 3.5, rimY + 4.5),
+                    new Point(hookX + 3.5, rimY - 1), true, true);
             }
+            hook.Freeze();
             return hook;
         }
 
@@ -1134,11 +1225,12 @@ namespace FrameDock
             if (thumbnail != null &&
                 thumbnail.PixelWidth > 0 && thumbnail.PixelHeight > 0)
             {
-                double scale = Math.Min((CardWidth - 10) / thumbnail.PixelWidth,
-                    (Math.Min(CardHeight, maxCardHeight) - 10) / thumbnail.PixelHeight);
-                cardWidth = Math.Max(82, thumbnail.PixelWidth * scale + 10);
+                double frame = CardFrame * 2;
+                double scale = Math.Min((CardWidth - frame) / thumbnail.PixelWidth,
+                    (Math.Min(CardHeight, maxCardHeight) - frame) / thumbnail.PixelHeight);
+                cardWidth = Math.Max(86, thumbnail.PixelWidth * scale + frame);
                 cardHeight = Math.Min(maxCardHeight,
-                    Math.Max(38, thumbnail.PixelHeight * scale + 10));
+                    Math.Max(40, thumbnail.PixelHeight * scale + frame));
             }
             else
                 cardHeight = Math.Min(cardHeight, maxCardHeight);
@@ -1194,53 +1286,108 @@ namespace FrameDock
             double ropeY = RopeY(center);
             var card = CardRect(item, index);
             bool moving = IsReordering && item == pressedItem;
-            drawing.DrawRoundedRectangle(Brush(30, 41, 56, 30), null,
-                new Rect(card.X + 1.5, card.Y + 3.5, card.Width, card.Height), 8, 8);
-            drawing.DrawRoundedRectangle(Brush(255, 255, 255, 247),
-                new Pen(moving ? Brush(0, 95, 184) :
-                    item == hoveredItem ? Brush(159, 186, 215) : Brush(218, 225, 233), moving ? 2 : 1),
-                card, 8, 8);
+            bool hovered = item == hoveredItem && !moving;
+            // Each photo hangs from its clip with a slight, stable tilt.
+            drawing.PushTransform(new RotateTransform(TiltOf(item), center, ropeY));
 
-            var media = new Rect(card.X + 5, card.Y + 5, card.Width - 10, card.Height - 10);
-            drawing.DrawRoundedRectangle(Brush(240, 243, 247), null, media, 5, 5);
+            DrawSoftShadow(drawing, card, CardRadius, moving || hovered ? 1.5 : 1);
+            drawing.DrawRoundedRectangle(Brush(255, 255, 255, 250),
+                new Pen(moving ? AccentBrush : hovered ? Brush(168, 192, 222) : Brush(222, 228, 236),
+                    moving ? 2 : 1),
+                card, CardRadius, CardRadius);
+
+            var media = new Rect(card.X + CardFrame, card.Y + CardFrame,
+                card.Width - CardFrame * 2, card.Height - CardFrame * 2);
+            drawing.DrawRoundedRectangle(Brush(241, 244, 248), null, media, 6, 6);
             if (item.IsAvailable && item.Thumbnail != null)
             {
-                drawing.PushClip(new RectangleGeometry(media, 5, 5));
+                drawing.PushClip(new RectangleGeometry(media, 6, 6));
                 drawing.DrawImage(item.Thumbnail, FitRectangle(item.Thumbnail, media));
                 drawing.Pop();
             }
             else
-                DrawText(drawing, "离线", new Point(media.X + media.Width / 2 - 10,
-                    media.Y + media.Height / 2 - 7), 12, Brush(177, 70, 69));
+                DrawText(drawing, "离线", new Point(media.X + media.Width / 2 - 12,
+                    media.Y + media.Height / 2 - 8), 12, Brush(177, 70, 69));
 
-            var delete = new Rect(card.Right - 23, card.Top + 5, 18, 18);
-            drawing.DrawRoundedRectangle(item == hoveredItem && hoveredDelete
-                    ? Brush(255, 244, 244, 252) : Brush(253, 254, 255, 233),
-                null, delete, 6, 6);
-            var closePen = new Pen(item == hoveredItem && hoveredDelete
-                ? Brush(186, 58, 55) : Brush(70, 83, 95), 1.6)
+            if (hovered) DrawDeleteButton(drawing, DeleteRect(card), hoveredDelete);
+            DrawClip(drawing, center, ropeY, item.RopePinned == true, hovered && hoveredPin);
+            drawing.Pop();
+        }
+
+        static void DrawDeleteButton(DrawingContext drawing, Rect button, bool hot)
+        {
+            var middle = new Point(button.X + button.Width / 2, button.Y + button.Height / 2);
+            drawing.DrawEllipse(Brush(16, 24, 40, 34), null, new Point(middle.X, middle.Y + 1), 10.5, 10.5);
+            drawing.DrawEllipse(hot ? Brush(214, 69, 65) : Brush(255, 255, 255, 240),
+                new Pen(hot ? Brush(190, 52, 48) : Brush(214, 222, 231), 0.8), middle, 10, 10);
+            var cross = new Pen(hot ? Brushes.White : Brush(70, 83, 95), 1.6)
             {
                 StartLineCap = PenLineCap.Round,
                 EndLineCap = PenLineCap.Round
             };
-            drawing.DrawLine(closePen, new Point(delete.X + 6, delete.Y + 6),
-                new Point(delete.X + 12, delete.Y + 12));
-            drawing.DrawLine(closePen, new Point(delete.X + 12, delete.Y + 6),
-                new Point(delete.X + 6, delete.Y + 12));
+            drawing.DrawLine(cross, new Point(middle.X - 3.5, middle.Y - 3.5), new Point(middle.X + 3.5, middle.Y + 3.5));
+            drawing.DrawLine(cross, new Point(middle.X + 3.5, middle.Y - 3.5), new Point(middle.X - 3.5, middle.Y + 3.5));
+        }
 
-            var clipPen = new Pen(Brush(135, 149, 164), 0.7);
-            var clipFinish = new LinearGradientBrush(
-                Color.FromRgb(247, 249, 251), Color.FromRgb(183, 198, 213), 20);
-            clipFinish.Freeze();
-            drawing.DrawRoundedRectangle(Brush(146, 160, 175), null,
-                new Rect(center - 2.5, ropeY - 5, 8, 24), 3, 3);
-            drawing.DrawRoundedRectangle(
-                item.RopePinned == true ? Brush(209, 226, 238) : clipFinish, clipPen,
-                new Rect(center - 5, ropeY - 6, 8, 24), 3, 3);
-            drawing.DrawEllipse(
-                hoveredItem == item && hoveredPin ? Brush(70, 128, 189) : Brush(142, 155, 168),
-                new Pen(Brush(239, 245, 249), 0.6),
-                new Point(center + 2.5, ropeY + 7), 1.7, 1.7);
+        // A two-piece peg: the rear jaw peeks out to the right and a spring sits on the hinge.
+        static void DrawClip(DrawingContext drawing, double center, double ropeY, bool pinned, bool hot)
+        {
+            Color light = pinned ? Color.FromRgb(132, 176, 238) : Color.FromRgb(250, 251, 253);
+            Color dark = pinned ? Color.FromRgb(58, 112, 196) : Color.FromRgb(190, 202, 215);
+            if (hot)
+            {
+                light = pinned ? Color.FromRgb(156, 194, 246) : Color.FromRgb(255, 255, 255);
+                dark = pinned ? Color.FromRgb(76, 130, 214) : Color.FromRgb(160, 188, 222);
+            }
+            var front = new Rect(center - 5.5, ropeY - 10, 10, 27);
+            var rear = new Rect(front.X + 2.6, front.Y + 0.8, 10, 26);
+            var edge = new Pen(pinned ? Brush(48, 96, 172) : Brush(140, 154, 170), 0.6);
+
+            drawing.DrawRoundedRectangle(Brush(16, 24, 40, 30), null,
+                new Rect(front.X + 1, front.Y + 2, front.Width + 2.6, front.Height), 3, 3);
+            drawing.DrawRoundedRectangle(Brush(Shade(dark, -0.1)), edge, rear, 3, 3);
+            var finish = new LinearGradientBrush(light, dark, new Point(0, 0), new Point(1, 0.35));
+            finish.Freeze();
+            drawing.DrawRoundedRectangle(finish, edge, front, 3, 3);
+            drawing.DrawLine(new Pen(Brush(255, 255, 255, 170), 0.7),
+                new Point(front.X + 1.8, front.Y + 3.5), new Point(front.X + 1.8, front.Bottom - 3.5));
+            drawing.DrawEllipse(pinned ? Brush(232, 240, 252) : Brush(176, 186, 198),
+                new Pen(pinned ? Brush(48, 96, 172) : Brush(124, 138, 154), 0.6),
+                new Point(front.Right - 0.2, front.Y + 13), 1.9, 1.9);
+        }
+
+        static Color Shade(Color color, double amount)
+        {
+            Func<byte, byte> shift = channel => (byte)Math.Round(amount >= 0
+                ? channel + (255 - channel) * amount : channel * (1 + amount));
+            return Color.FromRgb(shift(color.R), shift(color.G), shift(color.B));
+        }
+
+        // DrawingContext has no blur, so stack a few translucent rings for a soft drop shadow.
+        static void DrawSoftShadow(DrawingContext drawing, Rect area, double radius, double strength)
+        {
+            for (int ring = 3; ring >= 0; ring--)
+            {
+                byte alpha = (byte)Math.Min(255, (6 + (3 - ring) * 3) * strength);
+                var shadow = new Rect(area.X - ring, area.Y + 1.5 + 2 - ring * 0.4,
+                    area.Width + ring * 2, area.Height + ring * 1.6);
+                drawing.DrawRoundedRectangle(Brush(16, 24, 40, alpha), null, shadow,
+                    radius + ring, radius + ring);
+            }
+        }
+
+        static Brush Brush(Color color)
+        {
+            var brush = new SolidColorBrush(color);
+            brush.Freeze();
+            return brush;
+        }
+
+        static BitmapSource Crop(BitmapSource source, Int32Rect region)
+        {
+            var cropped = new CroppedBitmap(source, region);
+            cropped.Freeze();
+            return cropped;
         }
 
         static Rect FitRectangle(BitmapSource source, Rect target)
